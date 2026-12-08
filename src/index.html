@@ -1,0 +1,773 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>html,body{margin:0}img{max-width:100%}[hidden]{display:none!important}:root{color-scheme:light dark}</style>
+</head>
+<body>
+<title>PDF Filler</title>
+<script src="vendor/pdf.min.js"></script>
+<script src="vendor/pdf-lib.min.js"></script>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+  /* Layout: sticky tool bar over a scrolling page stack; edits live as absolutely-placed overlays on each page. */
+  :root{
+    --bg:#eceef1; --panel:#ffffff; --ink:#1b2733; --muted:#5e6b78;
+    --line:#d3d9e0; --accent:#2f6df0; --accent-ink:#ffffff;
+    --field:#fff7d6; --field-line:#d9b84a; --mark:#c4342a;
+    --shadow:0 1px 3px rgba(18,32,48,.12),0 8px 24px rgba(18,32,48,.08);
+  }
+  @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+    --bg:#10151b; --panel:#1a222c; --ink:#e7edf3; --muted:#93a1b0;
+    --line:#2b3642; --accent:#5b8dff; --accent-ink:#0a0f14;
+    --field:#2a2615; --field-line:#6e5d1f; --mark:#ff6b60;
+    --shadow:0 1px 3px rgba(0,0,0,.4),0 8px 24px rgba(0,0,0,.35); color-scheme:dark;
+  }}
+  :root[data-theme="dark"]{
+    --bg:#10151b; --panel:#1a222c; --ink:#e7edf3; --muted:#93a1b0;
+    --line:#2b3642; --accent:#5b8dff; --accent-ink:#0a0f14;
+    --field:#2a2615; --field-line:#6e5d1f; --mark:#ff6b60;
+    --shadow:0 1px 3px rgba(0,0,0,.4),0 8px 24px rgba(0,0,0,.35); color-scheme:dark;
+  }
+  html,body{height:100%}
+  body{background:var(--bg);color:var(--ink);font-family:"IBM Plex Sans",system-ui,sans-serif;display:flex;flex-direction:column}
+  h1,h2{text-wrap:balance}
+  button{font-family:inherit}
+
+  /* Toolbar */
+  .bar{position:sticky;top:env(safe-area-inset-top,0px);z-index:40;background:var(--panel);border-bottom:1px solid var(--line);
+    display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+    padding-block:10px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+  .brand{display:flex;align-items:center;gap:9px;font-weight:600;letter-spacing:.2px;margin-right:4px}
+  .brand .dot{width:22px;height:22px;border-radius:6px;background:var(--accent);display:grid;place-items:center;color:var(--accent-ink);font-size:13px;font-weight:600}
+  .brand .fname{font-family:"IBM Plex Mono",monospace;font-weight:400;font-size:12px;color:var(--muted);max-width:30vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .spacer{flex:1 1 auto;min-width:0}
+  .grp{display:flex;align-items:center;gap:6px}
+  .sep{width:1px;align-self:stretch;background:var(--line);margin:2px 2px}
+  button.btn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--panel);color:var(--ink);
+    padding:7px 11px;border-radius:9px;font-size:13px;font-weight:500;cursor:pointer;line-height:1}
+  button.btn:hover{border-color:var(--accent)}
+  button.btn[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+  button.btn:disabled{opacity:.45;cursor:not-allowed}
+  button.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+  button.btn.primary:disabled{opacity:.45}
+  .iconbtn{width:34px;height:34px;justify-content:center;padding:0;font-size:16px}
+  .zoom{min-width:50px;text-align:center;font-family:"IBM Plex Mono",monospace;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+  :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+  /* Stage */
+  .stage{flex:1 1 auto;overflow:auto;padding:22px 16px 60px;scroll-behavior:smooth}
+  .page-wrap canvas{cursor:default}
+  .stage.flat .page-wrap canvas{cursor:text}
+  .stage.tool-mark .page-wrap canvas{cursor:crosshair}
+  .pages{display:flex;flex-direction:column;align-items:center;gap:20px}
+  .page-wrap{position:relative;box-shadow:var(--shadow);background:#fff;max-width:100%;border-radius:2px}
+  .page-wrap canvas{display:block;border-radius:2px}
+
+  /* Form-field overlays */
+  .fld{position:absolute;box-sizing:border-box;border:1px solid var(--field-line);background:var(--field);
+    font-family:"IBM Plex Sans",sans-serif;color:#111;padding:0 3px;border-radius:2px;margin:0;line-height:1}
+  .fld:focus{outline:2px solid var(--accent);outline-offset:0}
+  textarea.fld{resize:none;overflow:hidden}
+  input.fld[type="checkbox"]{appearance:none;-webkit-appearance:none;cursor:pointer;display:grid;place-items:center;padding:0}
+  input.fld[type="checkbox"]:checked::after{content:"✕";color:var(--mark);font-weight:700;line-height:1}
+
+  /* Auto-detected checkbox hotspots */
+  .hot-box{position:absolute;box-sizing:border-box;cursor:pointer;border:1.5px solid transparent;border-radius:3px;background:transparent;z-index:1}
+  .stage:not(.show-boxes) .hot-box{display:none}
+  .stage.show-boxes .hot-box{border-color:color-mix(in srgb,var(--accent) 38%,transparent)}
+  .stage.show-boxes .hot-box:hover{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 16%,transparent)}
+  /* while a stamp tool is active, let clicks reach the page instead of the hotspots */
+  .stage.tool-mark .hot-box{pointer-events:none}
+
+  /* Added text / mark overlays */
+  .ov{position:absolute;cursor:move;border:1px dashed transparent;border-radius:3px;min-width:8px;min-height:1em;z-index:4}
+  .ov.autobox{pointer-events:none;border:none}
+  .ov:hover,.ov.sel{border-color:var(--accent)}
+  .ov .txt{outline:none;white-space:pre;color:#111;font-family:"IBM Plex Sans",sans-serif;line-height:1.1;padding:1px 2px}
+  .ov.mark .txt{color:var(--mark);font-weight:700}
+  .ov.tick .txt{color:#14233a;font-weight:700}
+  .ov .del{position:absolute;top:-11px;right:-11px;width:20px;height:20px;border-radius:50%;border:none;
+    background:var(--mark);color:#fff;font-size:13px;line-height:1;cursor:pointer;display:none;place-items:center}
+  .ov:hover .del,.ov.sel .del{display:grid}
+  .ov.sig{padding:0}
+  .ov.sig img{display:block;width:100%;height:100%;pointer-events:none;-webkit-user-drag:none}
+  .ov .rs{position:absolute;bottom:-8px;right:-8px;width:16px;height:16px;border-radius:50%;border:2px solid var(--panel);
+    background:var(--accent);cursor:nwse-resize;display:none;touch-action:none}
+  .ov.sig:hover .rs,.ov.sig.sel .rs{display:block}
+
+  /* Signature modal */
+  .modal{position:fixed;inset:0;z-index:70;background:rgba(10,15,20,.55);display:grid;place-items:center;
+    padding:max(16px,env(safe-area-inset-left,0px))}
+  .sheet{width:min(500px,100%);background:var(--panel);border:1px solid var(--line);border-radius:16px;
+    box-shadow:var(--shadow);padding:20px;display:flex;flex-direction:column;gap:14px}
+  .sheet h2{margin:0;font-size:17px}
+  .sheet p{margin:0;color:var(--muted);font-size:13px}
+  .pad{position:relative;border:1px solid var(--line);border-radius:10px;background:#fff;touch-action:none;overflow:hidden}
+  .pad canvas{display:block;width:100%;height:170px;cursor:crosshair}
+  .pad .base{position:absolute;left:14px;right:14px;bottom:42px;border-bottom:1px dashed #c9ccd1;pointer-events:none}
+  .pad .ph{position:absolute;left:16px;bottom:46px;color:#b8bcc2;font-size:13px;pointer-events:none;font-family:"IBM Plex Mono",monospace}
+  .preview{border:1px solid var(--line);border-radius:10px;background:#fff;padding:12px;display:grid;place-items:center;min-height:90px}
+  .preview img{max-height:120px;max-width:100%}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .row .spacer{flex:1 1 auto}
+  .muted-link{background:none;border:none;color:var(--accent);font-size:13px;cursor:pointer;padding:6px 2px;font-family:inherit}
+
+  /* Empty state */
+  .empty{flex:1 1 auto;display:grid;place-items:center;padding:30px 16px}
+  .drop{width:min(520px,100%);background:var(--panel);border:2px dashed var(--line);border-radius:16px;padding:40px 28px;text-align:center}
+  .drop.hot{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 8%,var(--panel))}
+  .drop h1{margin:0 0 6px;font-size:22px}
+  .drop p{margin:0 auto 18px;color:var(--muted);font-size:14px;max-width:42ch;line-height:1.5}
+  .drop ul{text-align:left;max-width:40ch;margin:16px auto 0;padding-left:0;list-style:none;display:grid;gap:8px;font-size:13px;color:var(--muted)}
+  .drop li{display:flex;gap:9px;align-items:flex-start}
+  .drop li b{color:var(--ink);font-weight:600}
+  .tick{color:var(--accent);flex:none}
+
+  .toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);
+    background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:10px;font-size:13px;box-shadow:var(--shadow);
+    z-index:60;max-width:88vw;text-align:center}
+  .hint{text-align:center;color:var(--muted);font-size:12px;margin-top:-6px;padding:0 16px}
+</style>
+
+<div class="bar">
+  <div class="brand"><span class="dot">✎</span><span>PDF Filler</span><span class="fname" id="fname"></span></div>
+  <div class="spacer"></div>
+  <div class="grp">
+    <button class="btn" id="openBtn">Open PDF</button>
+    <span class="sep" data-doc hidden></span>
+    <button class="btn" id="tickTool" data-doc hidden aria-pressed="false" title="Stamp ✓ ticks (C)">✓ Tick</button>
+    <button class="btn" id="markTool" data-doc hidden aria-pressed="false" title="Add ✕ cross (X)">✕ Cross</button>
+    <button class="btn" id="signTool" data-doc hidden aria-pressed="false" title="Add signature (S)">✍ Sign</button>
+    <span class="sep" id="boxSep" hidden></span>
+    <button class="btn" id="boxToggle" hidden aria-pressed="true" title="Show or hide the detected checkboxes">⊟ Checkboxes</button>
+    <span class="sep" data-doc hidden></span>
+    <button class="btn iconbtn" id="zoomOut" data-doc hidden title="Zoom out">−</button>
+    <span class="zoom" id="zoomLbl" data-doc hidden>100%</span>
+    <button class="btn iconbtn" id="zoomIn" data-doc hidden title="Zoom in">+</button>
+    <span class="sep" data-doc hidden></span>
+    <button class="btn primary" id="saveBtn" data-doc hidden disabled>Save PDF</button>
+  </div>
+  <input type="file" id="file" accept="application/pdf,.pdf" hidden>
+</div>
+
+<div class="empty" id="empty">
+  <div class="drop" id="drop">
+    <h1>Fill or edit a PDF</h1>
+    <p>Open a document to start. Works whether or not it has built-in form fields — nothing is uploaded, everything stays on your device.</p>
+    <button class="btn primary" id="openBtn2">Open a PDF</button>
+    <ul>
+      <li><span class="tick">✓</span><span><b>Fillable forms</b> — type straight into the highlighted boxes (e.g. the Operating Agreement).</span></li>
+      <li><span class="tick">✓</span><span><b>Flat forms</b> — checkboxes are found automatically: click a box to tick it (click again to clear), and double-click a blank space to type (e.g. the Site Information Form).</span></li>
+      <li><span class="tick">✓</span><span><b>Signatures</b> — draw yours (or upload an image), then place it and drag the corner to resize.</span></li>
+      <li><span class="tick">✓</span><span>Drag anything you add to reposition it; double-click text to edit, × to remove.</span></li>
+    </ul>
+  </div>
+</div>
+
+<div class="hint" id="hint" hidden></div>
+<div class="stage" id="stage" hidden><div class="pages" id="pages"></div></div>
+
+<div class="modal" id="sigModal" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-label="Add signature">
+    <h2>Add your signature</h2>
+    <div id="drawArea">
+      <p>Draw with your mouse, trackpad or finger.</p>
+      <div class="pad">
+        <canvas id="sigCanvas"></canvas>
+        <div class="base"></div>
+        <div class="ph" id="sigPh">Sign here</div>
+      </div>
+      <div class="row">
+        <button class="muted-link" id="sigClear">Clear</button>
+        <button class="muted-link" id="sigUpload">Upload an image instead</button>
+      </div>
+    </div>
+    <div id="previewArea" hidden>
+      <p>Your saved signature:</p>
+      <div class="preview"><img id="sigPreview" alt="signature preview"></div>
+    </div>
+    <div class="row">
+      <button class="btn" id="sigDrawNew" hidden>Draw new</button>
+      <div class="spacer"></div>
+      <button class="btn" id="sigCancel">Cancel</button>
+      <button class="btn primary" id="sigPlace" disabled>Place signature</button>
+    </div>
+    <input type="file" id="sigFile" accept="image/png,image/jpeg,image/*" hidden>
+  </div>
+</div>
+
+<script>
+(function(){
+  "use strict";
+  var pdfjsLib = window["pdfjsLib"], PDFLib = window["PDFLib"];
+  // pdf.js worker via a blob that pulls the worker build from the allowed CDN.
+  try{ pdfjsLib.GlobalWorkerOptions.workerSrc = "vendor/pdf.worker.min.js"; }catch(e){}
+
+  var $ = function(id){return document.getElementById(id);};
+  var state = {
+    bytes:null, name:"document.pdf", pdf:null, scale:1, fit:1,
+    pages:[], overlays:[], fields:[], boxes:[], tool:null, selected:null, uid:0,
+    signature:null, sigAR:3.2
+  };
+  var TAURI = (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) ? window.__TAURI__.core.invoke : null;
+  function u8ToB64(u8){ var CH=0x8000,s=""; for(var i=0;i<u8.length;i+=CH){ s+=String.fromCharCode.apply(null,u8.subarray(i,Math.min(i+CH,u8.length))); } return btoa(s); }
+  function b64ToU8(b64){ var bin=atob(b64),n=bin.length,u8=new Uint8Array(n); for(var i=0;i<n;i++){ u8[i]=bin.charCodeAt(i); } return u8; }
+
+  function toast(msg,ms){
+    var t=document.createElement("div");t.className="toast";t.textContent=msg;document.body.appendChild(t);
+    setTimeout(function(){t.remove();},ms||2600);
+  }
+  function setHint(txt){ var h=$("hint"); if(txt){h.textContent=txt;h.hidden=false;} else {h.hidden=true;} }
+
+  // ---- open ----
+  function openPicker(){
+    if(TAURI){ TAURI("open_pdf").then(function(res){ if(res){ loadBytes(res[0], b64ToU8(res[1])); } }).catch(function(e){ toast("Open failed: "+e); }); }
+    else { $("file").click(); }
+  }
+  $("openBtn").onclick=$("openBtn2").onclick=openPicker;
+  $("file").onchange=function(e){ var f=e.target.files&&e.target.files[0]; if(f) loadFile(f); e.target.value=""; };
+
+  var drop=$("drop");
+  ["dragenter","dragover"].forEach(function(ev){drop.addEventListener(ev,function(e){e.preventDefault();drop.classList.add("hot");});});
+  ["dragleave","drop"].forEach(function(ev){drop.addEventListener(ev,function(e){e.preventDefault();drop.classList.remove("hot");});});
+  drop.addEventListener("drop",function(e){ var f=e.dataTransfer&&e.dataTransfer.files&&e.dataTransfer.files[0]; if(f&&/pdf$/i.test(f.name||f.type)) loadFile(f); });
+
+  function loadBytes(name,u8){
+    state.name=name||"document.pdf";
+    state.bytes=u8;
+    state.overlays=[]; state.fields=[]; state.boxes=[]; state.selected=null; setTool(null);
+    $("boxSep").hidden=true; $("boxToggle").hidden=true;
+    $("stage").classList.remove("flat","show-boxes");
+    openDoc();
+  }
+  function loadFile(f){
+    var r=new FileReader();
+    r.onload=function(){ loadBytes(f.name, new Uint8Array(r.result)); };
+    r.onerror=function(){ toast("Could not read that file."); };
+    r.readAsArrayBuffer(f);
+  }
+
+  function openDoc(){
+    $("fname").textContent=state.name;
+    pdfjsLib.getDocument({data:state.bytes.slice(0)}).promise.then(function(pdf){
+      state.pdf=pdf;
+      // fit-to-width based on first page
+      return pdf.getPage(1).then(function(p1){
+        var vp=p1.getViewport({scale:1});
+        var avail=Math.min(document.getElementById("stage").clientWidth||document.documentElement.clientWidth,980)-44;
+        state.fit=Math.max(.5,Math.min(2.2,avail/vp.width));
+        state.scale=state.fit;
+        $("empty").hidden=true; $("stage").hidden=false;
+        Array.prototype.forEach.call(document.querySelectorAll("[data-doc]"),function(el){el.hidden=false;});
+        return render();
+      });
+    }).then(function(){
+      $("saveBtn").disabled=false;
+      var ff=state.fields.length;
+      if(ff){
+        setHint(ff+" fillable field"+(ff>1?"s":"")+" detected — just type into the highlighted boxes. Double-click anywhere to add a note; use Tick ✓, Cross ✕ or Sign for a mark or signature.");
+      } else {
+        $("stage").classList.add("flat");
+        setHint("Scanning for checkboxes…");
+        detectBoxes();
+      }
+    }).catch(function(err){ console.error(err); toast("Couldn't open this PDF."); });
+  }
+
+  // ---- render ----
+  function render(){
+    var pagesEl=$("pages"); pagesEl.innerHTML=""; state.pages=[]; state.fields=[];
+    $("zoomLbl").textContent=Math.round(state.scale/state.fit*100)+"%";
+    var tasks=[];
+    for(var i=1;i<=state.pdf.numPages;i++){ tasks.push(renderPage(i,pagesEl)); }
+    return Promise.all(tasks).then(function(){ placeBoxes(); placeOverlays(); });
+  }
+
+  function renderPage(num,pagesEl){
+    return state.pdf.getPage(num).then(function(page){
+      var vp=page.getViewport({scale:state.scale});
+      var wrap=document.createElement("div"); wrap.className="page-wrap";
+      wrap.style.width=vp.width+"px"; wrap.style.height=vp.height+"px";
+      var canvas=document.createElement("canvas");
+      var ratio=window.devicePixelRatio||1;
+      canvas.width=Math.floor(vp.width*ratio); canvas.height=Math.floor(vp.height*ratio);
+      canvas.style.width=vp.width+"px"; canvas.style.height=vp.height+"px";
+      var ctx=canvas.getContext("2d"); ctx.scale(ratio,ratio);
+      wrap.appendChild(canvas); pagesEl.appendChild(wrap);
+      var ph=page.getViewport({scale:1}).height;
+      var pw=page.getViewport({scale:1}).width;
+      state.pages[num-1]={wrap:wrap,heightPt:ph,widthPt:pw,index:num-1};
+      wrap.addEventListener("pointerdown",function(e){ onStagePointer(e,num-1,ph); });
+      wrap.addEventListener("dblclick",function(e){ onStageDblClick(e,num-1,ph); });
+      return page.render({canvasContext:ctx,viewport:vp}).promise.then(function(){
+        return page.getAnnotations();
+      }).then(function(anns){
+        anns.forEach(function(a){ if(a.subtype==="Widget") buildField(a,wrap,ph); });
+      });
+    });
+  }
+
+  function buildField(a,wrap,ph){
+    if(!a.fieldName) return;
+    if(a.fieldType==="Btn"&&a.pushButton) return;
+    var S=state.scale, r=a.rect;
+    var x1=Math.min(r[0],r[2]), x2=Math.max(r[0],r[2]), y1=Math.min(r[1],r[3]), y2=Math.max(r[1],r[3]);
+    var left=x1*S, top=(ph-y2)*S, w=(x2-x1)*S, h=(y2-y1)*S;
+    var el, rec={name:a.fieldName,type:a.fieldType};
+    if(a.fieldType==="Btn"){
+      el=document.createElement("input"); el.type="checkbox"; el.className="fld";
+      var on=a.fieldValue&&a.fieldValue!=="Off"&&(a.exportValue?a.fieldValue===a.exportValue:true);
+      el.checked=!!on; rec.export=a.exportValue; rec.radio=!!a.radioButton;
+      el.style.fontSize=Math.max(9,Math.min(w,h)*0.9)+"px";
+      el.onchange=function(){ rec.val=el.checked; rec.dirty=true; };
+      rec.val=el.checked;
+    } else if(a.fieldType==="Ch"){
+      el=document.createElement("textarea"); el.className="fld"; el.rows=1;
+      el.value=(a.fieldValue!=null?String(a.fieldValue):"");
+      el.style.fontSize=Math.max(9,h*0.62)+"px"; el.style.paddingTop=Math.max(0,(h-h*0.62*1.2)/2)+"px";
+      el.oninput=function(){ rec.val=el.value; rec.dirty=true; };
+      rec.val=el.value;
+    } else {
+      var multi=(y2-y1)>26;
+      el=document.createElement(multi?"textarea":"input");
+      if(!multi) el.type="text";
+      el.className="fld";
+      var v=(a.fieldValue!=null?String(a.fieldValue):"").replace(/\r/g,"\n");
+      if(multi) el.value=v; else el.value=v;
+      var fs=Math.max(9,Math.min(15,(multi?15:h*0.62)));
+      el.style.fontSize=fs+"px";
+      if(!multi) el.style.paddingTop=Math.max(0,(h-fs*1.2)/2)+"px";
+      el.oninput=function(){ rec.val=el.value; rec.dirty=true; };
+      rec.val=el.value;
+    }
+    el.style.left=left+"px"; el.style.top=top+"px"; el.style.width=w+"px"; el.style.height=h+"px";
+    el.setAttribute("data-fieldname",a.fieldName);
+    wrap.appendChild(el);
+    state.fields.push(rec);
+  }
+
+  // ---- tools ----
+  function setTool(t){
+    state.tool=t;
+    $("tickTool").setAttribute("aria-pressed",String(t==="tick"));
+    $("markTool").setAttribute("aria-pressed",String(t==="mark"));
+    $("signTool").setAttribute("aria-pressed",String(t==="sig"));
+    var st=$("stage"); st.classList.toggle("tool-mark",t==="mark"||t==="tick"||t==="sig");
+  }
+  $("tickTool").onclick=function(){ var on=state.tool!=="tick"; setTool(on?"tick":null); if(on) toast("Tick mode on — click each box to ✓ it, click again to clear. Esc to stop.",3200); };
+  $("markTool").onclick=function(){ var on=state.tool!=="mark"; setTool(on?"mark":null); if(on) toast("Cross mode on — click each box to ✕ it, click again to clear. Esc to stop.",3200); };
+  $("signTool").onclick=function(){ openSigModal(); };
+
+  // ---- signature modal ----
+  var sigCanvas=$("sigCanvas"), sigCtx=null, drawing=false, hasInk=false, bbox=null, pending=null;
+  function openSigModal(){
+    setTool(null);
+    if(state.signature){ showPreview(state.signature); } else { showDraw(); }
+    $("sigModal").hidden=false;
+    if(!state.signature) setupCanvas();
+  }
+  function closeSigModal(){ $("sigModal").hidden=true; }
+  function showDraw(){
+    $("drawArea").hidden=false; $("previewArea").hidden=true; $("sigDrawNew").hidden=true;
+    pending=null; hasInk=false; bbox=null; $("sigPlace").disabled=true; $("sigPh").hidden=false;
+    requestAnimationFrame(setupCanvas);
+  }
+  function showPreview(url){
+    $("drawArea").hidden=true; $("previewArea").hidden=false; $("sigDrawNew").hidden=false;
+    $("sigPreview").src=url; pending=url; $("sigPlace").disabled=false;
+  }
+  function setupCanvas(){
+    var rect=sigCanvas.getBoundingClientRect(); var ratio=window.devicePixelRatio||1;
+    sigCanvas.width=Math.max(1,Math.floor(rect.width*ratio)); sigCanvas.height=Math.max(1,Math.floor(170*ratio));
+    sigCtx=sigCanvas.getContext("2d"); sigCtx.scale(ratio,ratio);
+    sigCtx.lineWidth=2.4; sigCtx.lineCap="round"; sigCtx.lineJoin="round"; sigCtx.strokeStyle="#14233a";
+  }
+  function padPos(e){ var r=sigCanvas.getBoundingClientRect(); return {x:e.clientX-r.left,y:e.clientY-r.top}; }
+  function mark(p){ if(!bbox){bbox={minx:p.x,miny:p.y,maxx:p.x,maxy:p.y};} else {bbox.minx=Math.min(bbox.minx,p.x);bbox.miny=Math.min(bbox.miny,p.y);bbox.maxx=Math.max(bbox.maxx,p.x);bbox.maxy=Math.max(bbox.maxy,p.y);} }
+  sigCanvas.addEventListener("pointerdown",function(e){ e.preventDefault(); drawing=true; sigCanvas.setPointerCapture(e.pointerId);
+    var p=padPos(e); sigCtx.beginPath(); sigCtx.moveTo(p.x,p.y); mark(p); $("sigPh").hidden=true; });
+  sigCanvas.addEventListener("pointermove",function(e){ if(!drawing)return; var p=padPos(e); sigCtx.lineTo(p.x,p.y); sigCtx.stroke(); mark(p); hasInk=true; $("sigPlace").disabled=false; });
+  function endStroke(){ drawing=false; }
+  sigCanvas.addEventListener("pointerup",endStroke); sigCanvas.addEventListener("pointercancel",endStroke);
+  $("sigClear").onclick=function(){ if(sigCtx) sigCtx.clearRect(0,0,sigCanvas.width,sigCanvas.height); hasInk=false; bbox=null; $("sigPlace").disabled=true; $("sigPh").hidden=false; };
+  $("sigDrawNew").onclick=function(){ showDraw(); };
+  $("sigCancel").onclick=function(){ closeSigModal(); };
+  $("sigUpload").onclick=function(){ $("sigFile").click(); };
+  $("sigFile").onchange=function(e){ var f=e.target.files&&e.target.files[0]; if(!f)return;
+    var r=new FileReader(); r.onload=function(){ var img=new Image(); img.onload=function(){ state.sigAR=img.width/img.height||3.2; pending=r.result; showPreview(r.result); }; img.src=r.result; }; r.readAsDataURL(f); e.target.value=""; };
+  $("sigPlace").onclick=function(){
+    if(!pending){ // export the drawing, cropped to its ink
+      if(!hasInk){ return; }
+      pending=cropCanvas();
+    }
+    state.signature=pending; closeSigModal(); setTool("sig");
+    toast("Click on the page to drop your signature.");
+  };
+  function cropCanvas(){
+    var ratio=window.devicePixelRatio||1, pad=8;
+    var minx=Math.max(0,(bbox?bbox.minx:0)-pad), miny=Math.max(0,(bbox?bbox.miny:0)-pad);
+    var maxx=(bbox?bbox.maxx:sigCanvas.width/ratio)+pad, maxy=(bbox?bbox.maxy:sigCanvas.height/ratio)+pad;
+    var w=Math.max(10,maxx-minx), h=Math.max(10,maxy-miny);
+    var out=document.createElement("canvas"); out.width=Math.round(w*ratio); out.height=Math.round(h*ratio);
+    out.getContext("2d").drawImage(sigCanvas,Math.round(minx*ratio),Math.round(miny*ratio),Math.round(w*ratio),Math.round(h*ratio),0,0,out.width,out.height);
+    state.sigAR=w/h; return out.toDataURL("image/png");
+  }
+  $("sigModal").addEventListener("pointerdown",function(e){ if(e.target.id==="sigModal") closeSigModal(); });
+  document.addEventListener("keydown",function(e){
+    if(/input|textarea/i.test((e.target.tagName||""))||e.target.isContentEditable) {
+      if(e.key==="Escape") e.target.blur();
+      return;
+    }
+    if(e.key==="c"||e.key==="C") setTool(state.tool==="tick"?null:"tick");
+    else if(e.key==="x"||e.key==="X") setTool(state.tool==="mark"?null:"mark");
+    else if(e.key==="s"||e.key==="S") openSigModal();
+    else if(e.key==="Escape"){ setTool(null); selectOv(null); }
+    else if((e.key==="Delete"||e.key==="Backspace")&&state.selected){ e.preventDefault(); removeOv(state.selected); }
+  });
+
+  function onStageDblClick(e,pageIndex,ph){
+    if(state.tool) return; // stamp tools handle their own clicks
+    if(e.target.classList.contains("fld")||e.target.closest(".ov")||e.target.closest(".hot-box")) return;
+    var wrap=state.pages[pageIndex].wrap, rect=wrap.getBoundingClientRect(), S=state.scale;
+    var cssX=e.clientX-rect.left, cssY=e.clientY-rect.top;
+    var ov={id:++state.uid,page:pageIndex,xPt:cssX/S,yTopPt:ph-(cssY/S)-6,size:12,text:"Text",type:"text"};
+    state.overlays.push(ov);
+    var el=renderOv(ov);
+    requestAnimationFrame(function(){ editOv(ov,el); });
+  }
+
+  function onStagePointer(e,pageIndex,ph){
+    if(e.target.classList.contains("fld")||e.target.closest(".ov")) return;
+    if(!state.tool) return; // a single click never drops a text box — only the ✓/✕/Sign tools place on click
+    var tool=state.tool;
+    var wrap=state.pages[pageIndex].wrap, rect=wrap.getBoundingClientRect(), S=state.scale;
+    var cssX=e.clientX-rect.left, cssY=e.clientY-rect.top;
+    if(tool==="sig"){
+      if(!state.signature){ setTool(null); return; }
+      var wPt=Math.min(170,state.pages[pageIndex].widthPt*0.4), hPt=wPt/(state.sigAR||3.2);
+      var sov={id:++state.uid,page:pageIndex,type:"sig",dataUrl:state.signature,ar:(state.sigAR||3.2),
+               xPt:cssX/S,yTopPt:ph-cssY/S,wPt:wPt,hPt:hPt};
+      state.overlays.push(sov); renderOv(sov); selectOv(sov.id); setTool(null); return;
+    }
+    var isGlyph=(tool==="mark"||tool==="tick");
+    var size=isGlyph?16:12;
+    var ov={id:++state.uid,page:pageIndex,xPt:cssX/S,yTopPt:ph-cssY/S,size:size,
+            text:tool==="mark"?"✕":tool==="tick"?"✓":"Text",type:tool};
+    state.overlays.push(ov);
+    var el=renderOv(ov);
+    if(isGlyph){
+      // centre the mark on the click so it lands inside the box; keep the tool active so you can tick box after box
+      var w=el.offsetWidth||size, h=el.offsetHeight||size;
+      var lp=Math.max(0,cssX-w/2), tp=Math.max(0,cssY-h/2);
+      el.style.left=lp+"px"; el.style.top=tp+"px";
+      ov.xPt=lp/S; ov.yTopPt=ph-tp/S;
+    } else {
+      setTool(null);
+      requestAnimationFrame(function(){ editOv(ov,el); });
+    }
+  }
+
+  function renderOv(ov){
+    var pg=state.pages[ov.page]; if(!pg) return;
+    var S=state.scale;
+    var el=document.createElement("div"); el.className="ov"+(ov.type==="mark"?" mark":"")+(ov.type==="tick"?" tick":"")+(ov.type==="sig"?" sig":""); el.dataset.id=ov.id;
+    el.style.left=(ov.xPt*S)+"px"; el.style.top=((pg.heightPt-ov.yTopPt)*S)+"px";
+    var del=document.createElement("button"); del.className="del"; del.textContent="×"; del.title="Remove";
+    del.onclick=function(ev){ ev.stopPropagation(); removeOv(ov.id); };
+    if(ov.type==="sig"){
+      el.style.width=(ov.wPt*S)+"px"; el.style.height=(ov.hPt*S)+"px";
+      var img=document.createElement("img"); img.src=ov.dataUrl; img.alt="signature";
+      var rs=document.createElement("div"); rs.className="rs"; rs.title="Resize";
+      el.appendChild(img); el.appendChild(del); el.appendChild(rs);
+      pg.wrap.appendChild(el);
+      attachDrag(ov,el,null);
+      attachResize(ov,el,rs);
+    } else {
+      var txt=document.createElement("div"); txt.className="txt"; txt.textContent=ov.text;
+      txt.style.fontSize=(ov.size*S)+"px";
+      el.appendChild(txt);
+      if(ov.autobox){
+        el.classList.add("autobox"); el.style.width=(ov.size*S)+"px"; el.style.textAlign="center";
+        txt.style.width="100%"; txt.style.textAlign="center";
+        pg.wrap.appendChild(el);
+      } else {
+        el.appendChild(del);
+        pg.wrap.appendChild(el);
+        attachDrag(ov,el,txt);
+      }
+    }
+    el._ov=ov;
+    return el;
+  }
+
+  function attachResize(ov,el,rs){
+    rs.addEventListener("pointerdown",function(e){
+      e.preventDefault(); e.stopPropagation(); selectOv(ov.id);
+      var S=state.scale, sx=e.clientX, sw=ov.wPt*S;
+      rs.setPointerCapture(e.pointerId);
+      function mv(ev){
+        var nw=Math.max(24,sw+(ev.clientX-sx));
+        ov.wPt=nw/S; ov.hPt=ov.wPt/(ov.ar||3.2);
+        el.style.width=(ov.wPt*S)+"px"; el.style.height=(ov.hPt*S)+"px";
+      }
+      function up(){ rs.releasePointerCapture(e.pointerId); rs.removeEventListener("pointermove",mv); rs.removeEventListener("pointerup",up); }
+      rs.addEventListener("pointermove",mv); rs.addEventListener("pointerup",up);
+    });
+  }
+
+  function attachDrag(ov,el,txt){
+    el.addEventListener("pointerdown",function(e){
+      if(e.target===del_(el)) return;
+      // in tick/cross mode, clicking a mark toggles it off
+      if((state.tool==="tick"||state.tool==="mark")&&(ov.type==="tick"||ov.type==="mark")){
+        e.preventDefault(); e.stopPropagation(); removeOv(ov.id); return;
+      }
+      selectOv(ov.id);
+      if(document.activeElement===txt) return; // editing: let caret work
+      e.preventDefault();
+      var S=state.scale, pg=state.pages[ov.page], wrap=pg.wrap, r=wrap.getBoundingClientRect();
+      var sx=e.clientX, sy=e.clientY, ox=ov.xPt*S, oy=(pg.heightPt-ov.yTopPt)*S;
+      el.setPointerCapture(e.pointerId);
+      function mv(ev){
+        var nx=ox+(ev.clientX-sx), ny=oy+(ev.clientY-sy);
+        nx=Math.max(0,Math.min(nx,r.width-6)); ny=Math.max(0,Math.min(ny,r.height-6));
+        el.style.left=nx+"px"; el.style.top=ny+"px";
+        ov.xPt=nx/S; ov.yTopPt=pg.heightPt-ny/S;
+      }
+      function up(ev){ el.releasePointerCapture(e.pointerId); el.removeEventListener("pointermove",mv); el.removeEventListener("pointerup",up); }
+      el.addEventListener("pointermove",mv); el.addEventListener("pointerup",up);
+    });
+    if(txt) el.addEventListener("dblclick",function(e){ e.preventDefault(); editOv(ov,el); });
+  }
+  function del_(el){ return el.querySelector(".del"); }
+
+  function editOv(ov,el){
+    var txt=el.querySelector(".txt");
+    txt.setAttribute("contenteditable","true");
+    selectOv(ov.id);
+    txt.focus();
+    // select all
+    try{ var rg=document.createRange(); rg.selectNodeContents(txt); var sel=window.getSelection(); sel.removeAllRanges(); sel.addRange(rg); }catch(e){}
+    function done(){
+      txt.removeAttribute("contenteditable");
+      ov.text=txt.innerText.replace(/\n$/,"");
+      if(ov.text===""){ removeOv(ov.id); }
+      txt.removeEventListener("blur",done);
+    }
+    txt.addEventListener("blur",done);
+  }
+
+  function selectOv(id){
+    state.selected=id;
+    Array.prototype.forEach.call(document.querySelectorAll(".ov"),function(el){
+      el.classList.toggle("sel",el.dataset.id==String(id));
+    });
+  }
+  function removeOv(id){
+    state.overlays=state.overlays.filter(function(o){return o.id!==id;});
+    var el=document.querySelector('.ov[data-id="'+id+'"]'); if(el) el.remove();
+    if(state.selected===id) state.selected=null;
+  }
+  function placeOverlays(){ state.overlays.forEach(function(ov){ renderOv(ov); }); }
+
+  // ---- auto checkbox detection ----
+  function detectBoxes(){
+    var scale=2, jobs=[];
+    for(var i=1;i<=state.pdf.numPages;i++){ jobs.push(analyzePage(i,scale)); }
+    Promise.all(jobs).then(function(all){
+      state.boxes=[];
+      all.forEach(function(arr){ arr.forEach(function(b){ b.id=++state.uid; b.ticked=false; b.ovId=null; state.boxes.push(b); }); });
+      var n=state.boxes.length;
+      if(n){
+        $("boxSep").hidden=false; $("boxToggle").hidden=false; $("boxToggle").setAttribute("aria-pressed","true");
+        $("stage").classList.add("show-boxes");
+        setHint(n+" checkbox"+(n>1?"es":"")+" found — click a box to tick it (click again to clear). Double-click a blank space to type. ⊟ Checkboxes hides the outlines.");
+      } else {
+        setHint("Double-click anywhere to type, or use Tick ✓ / Cross ✕ to mark boxes by hand.");
+      }
+      placeBoxes();
+    }).catch(function(e){ console.warn("detect",e); setHint("Double-click anywhere to type, or use Tick ✓ / Cross ✕ for checkboxes."); });
+  }
+
+  function analyzePage(num,scale){
+    return state.pdf.getPage(num).then(function(page){
+      var vp=page.getViewport({scale:scale});
+      var c=document.createElement("canvas"); c.width=Math.ceil(vp.width); c.height=Math.ceil(vp.height);
+      var ctx=c.getContext("2d",{willReadFrequently:true});
+      ctx.fillStyle="#fff"; ctx.fillRect(0,0,c.width,c.height);
+      return page.render({canvasContext:ctx,viewport:vp}).promise.then(function(){
+        var W=c.width,H=c.height,data=ctx.getImageData(0,0,W,H).data;
+        var mask=new Uint8Array(W*H);
+        for(var p=0,q=0;p<W*H;p++,q+=4){
+          var lum=0.299*data[q]+0.587*data[q+1]+0.114*data[q+2];
+          mask[p]=(data[q+3]>40&&lum<150)?1:0;
+        }
+        var pageH=page.getViewport({scale:1}).height;
+        return findBoxes(mask,W,H,scale,num-1,pageH);
+      });
+    });
+  }
+
+  function findBoxes(mask,W,H,scale,pageIdx,pageH){
+    var visited=new Uint8Array(W*H), boxes=[];
+    var minPx=Math.round(8.5*scale), maxPx=Math.round(30*scale);
+    function frac(x0,y0,x1,y1){ var d=0,t=0; for(var yy=y0;yy<=y1;yy++){var row=yy*W; for(var xx=x0;xx<=x1;xx++){t++; if(mask[row+xx])d++;}} return t?d/t:0; }
+    for(var y=0;y<H;y++){ var base=y*W;
+      for(var x=0;x<W;x++){
+        var idx=base+x;
+        if(!mask[idx]||visited[idx]) continue;
+        var st=[idx]; visited[idx]=1;
+        var minx=x,maxx=x,miny=y,maxy=y,cnt=0,cap=false;
+        while(st.length){
+          var cur=st.pop(); cnt++;
+          var cy=(cur/W)|0, cx=cur-cy*W;
+          if(cx<minx)minx=cx; if(cx>maxx)maxx=cx; if(cy<miny)miny=cy; if(cy>maxy)maxy=cy;
+          if(cnt>8000){ cap=true; continue; }
+          for(var dy=-1;dy<=1;dy++){ var ny=cy+dy; if(ny<0||ny>=H)continue; var nrow=ny*W;
+            for(var dx=-1;dx<=1;dx++){ if(!dx&&!dy)continue; var nx=cx+dx; if(nx<0||nx>=W)continue; var ni=nrow+nx;
+              if(mask[ni]&&!visited[ni]){ visited[ni]=1; st.push(ni); } } }
+        }
+        if(cap) continue;
+        var bw=maxx-minx+1, bh=maxy-miny+1;
+        if(bw<minPx||bh<minPx||bw>maxPx||bh>maxPx) continue;
+        var ar=bw/bh; if(ar<0.68||ar>1.48) continue;
+        if(cnt<Math.max(14,(bw+bh)*0.7)) continue;        // enough ink for a border
+        var t=Math.max(2,Math.round(Math.min(bw,bh)*0.2));
+        if(frac(minx,miny,maxx,miny+t-1)<0.45) continue;   // top edge
+        if(frac(minx,maxy-t+1,maxx,maxy)<0.45) continue;   // bottom edge
+        if(frac(minx,miny,minx+t-1,maxy)<0.45) continue;   // left edge
+        if(frac(maxx-t+1,miny,maxx,maxy)<0.45) continue;   // right edge
+        var ix0=minx+t+1, iy0=miny+t+1, ix1=maxx-t-1, iy1=maxy-t-1;
+        if(ix1>ix0&&iy1>iy0&&frac(ix0,iy0,ix1,iy1)>0.32) continue; // hollow inside
+        boxes.push({page:pageIdx, xPt:minx/scale, yTopPt:pageH-miny/scale, wPt:bw/scale, hPt:bh/scale});
+      }
+    }
+    return boxes;
+  }
+
+  function placeBoxes(){
+    Array.prototype.forEach.call(document.querySelectorAll(".hot-box"),function(el){el.remove();});
+    var S=state.scale;
+    state.boxes.forEach(function(box){
+      var pg=state.pages[box.page]; if(!pg) return;
+      var el=document.createElement("div"); el.className="hot-box"; el.dataset.box=box.id;
+      el.style.left=(box.xPt*S)+"px"; el.style.top=((pg.heightPt-box.yTopPt)*S)+"px";
+      el.style.width=(box.wPt*S)+"px"; el.style.height=(box.hPt*S)+"px";
+      el.title="Click to tick / untick";
+      el.addEventListener("pointerdown",function(e){ e.preventDefault(); e.stopPropagation(); toggleBox(box); });
+      pg.wrap.appendChild(el);
+    });
+  }
+
+  function toggleBox(box){
+    if(box.ticked){ if(box.ovId) removeOv(box.ovId); box.ovId=null; box.ticked=false; return; }
+    var s=box.hPt*1.18;
+    var ov={id:++state.uid,page:box.page,type:"tick",autobox:true,size:s,text:"✓",
+            xPt:box.xPt+(box.wPt-s)/2, yTopPt:box.yTopPt+(s-box.hPt)/2};
+    state.overlays.push(ov); renderOv(ov); box.ovId=ov.id; box.ticked=true;
+  }
+
+  $("boxToggle").onclick=function(){
+    var on=!$("stage").classList.contains("show-boxes");
+    $("stage").classList.toggle("show-boxes",on);
+    $("boxToggle").setAttribute("aria-pressed",String(on));
+  };
+
+  // ---- zoom ----
+  function setScale(s){
+    s=Math.max(.4,Math.min(3,s));
+    if(Math.abs(s-state.scale)<0.001) return;
+    state.scale=s; render();
+  }
+  $("zoomIn").onclick=function(){ setScale(state.scale*1.15); };
+  $("zoomOut").onclick=function(){ setScale(state.scale/1.15); };
+
+  // ---- save ----
+  $("saveBtn").onclick=function(){ saveDoc(); };
+  function saveDoc(){
+    var btn=$("saveBtn"); btn.disabled=true; var old=btn.textContent; btn.textContent="Saving…";
+    PDFLib.PDFDocument.load(state.bytes.slice(0),{updateMetadata:false}).then(function(doc){
+      // form fields
+      var form=null; try{ form=doc.getForm(); }catch(e){}
+      if(form){
+        state.fields.forEach(function(f){
+          if(!f.dirty) return;
+          try{
+            if(f.type==="Btn"){
+              if(f.radio&&f.export){ var rg=form.getRadioGroup(f.name); f.val?rg.select(f.export):rg.clear(); }
+              else { var cb=form.getCheckBox(f.name); f.val?cb.check():cb.uncheck(); }
+            } else if(f.type==="Ch"){
+              try{ form.getDropdown(f.name).select(String(f.val||"")); }
+              catch(e2){ try{ form.getTextField(f.name).setText(String(f.val||"")); }catch(e3){} }
+            } else {
+              form.getTextField(f.name).setText(String(f.val||""));
+            }
+          }catch(err){ console.warn("field",f.name,err); }
+        });
+        try{ form.updateFieldAppearances(); }catch(e){}
+      }
+      // added text, marks + signatures
+      return doc.embedFont(PDFLib.StandardFonts.Helvetica).then(function(font){
+        var pages=doc.getPages();
+        var mk=PDFLib.rgb(0.77,0.20,0.16), ink=PDFLib.rgb(0.07,0.09,0.11);
+        var sigs=state.overlays.filter(function(o){return o.type==="sig";});
+        return Promise.all(sigs.map(function(ov){
+          var isPng=/^data:image\/png/i.test(ov.dataUrl);
+          function tryEmbed(png){ return png?doc.embedPng(ov.dataUrl):doc.embedJpg(ov.dataUrl); }
+          return tryEmbed(isPng).then(function(img){ov._img=img;})
+            .catch(function(){ return tryEmbed(!isPng).then(function(img){ov._img=img;}).catch(function(e){console.warn("sig embed",e);}); });
+        })).then(function(){
+          state.overlays.forEach(function(ov){
+            var page=pages[ov.page]; if(!page) return;
+            if(ov.type==="sig"){
+              if(ov._img){ try{ page.drawImage(ov._img,{x:ov.xPt,y:ov.yTopPt-ov.hPt,width:ov.wPt,height:ov.hPt}); }catch(e){} }
+              return;
+            }
+            if(ov.type==="tick"){
+              var s=ov.size*1.05, bx=ov.xPt, by=ov.yTopPt, th=Math.max(1.1,s*0.14);
+              try{
+                page.drawLine({start:{x:bx+0.06*s,y:by-0.55*s},end:{x:bx+0.37*s,y:by-0.93*s},thickness:th,color:ink});
+                page.drawLine({start:{x:bx+0.37*s,y:by-0.93*s},end:{x:bx+0.98*s,y:by-0.06*s},thickness:th,color:ink});
+              }catch(e){}
+              return;
+            }
+            var lines=String(ov.text).split("\n");
+            var x=ov.xPt, yTop=ov.yTopPt, size=ov.size;
+            var clr=ov.type==="mark"?mk:ink;
+            lines.forEach(function(ln,i){
+              var safe=ln.replace(/[^\x00-\xFF]/g,function(c){ return c==="✕"||c==="✗"||c==="✔"||c==="✓"?"X":"?"; });
+              try{ page.drawText(safe,{x:x,y:yTop-size*0.80-(i*size*1.18),size:size,font:font,color:clr}); }catch(e){}
+            });
+          });
+          return doc.save({updateFieldAppearances:false});
+        });
+      });
+    }).then(function(bytes){
+      btn.textContent=old; btn.disabled=false;
+      var outName=state.name.replace(/\.pdf$/i,"")+" (edited).pdf";
+      if(TAURI){
+        TAURI("save_pdf",{defaultName:outName,dataB64:u8ToB64(bytes)}).then(function(p){
+          if(p){ toast("Saved — "+String(p).split("/").pop()); } else { toast("Save cancelled."); }
+        }).catch(function(err){ toast("Save failed: "+err); });
+      } else {
+        try{ var blob=new Blob([bytes],{type:"application/pdf"}),a=document.createElement("a");
+          a.href=URL.createObjectURL(blob); a.download=outName; document.body.appendChild(a); a.click();
+          setTimeout(function(){URL.revokeObjectURL(a.href);a.remove();},800); toast("Saved — "+outName);
+        }catch(e){ toast("Save failed."); }
+      }
+    }).catch(function(err){
+      console.error(err); btn.textContent=old; btn.disabled=false; toast("Couldn't build the PDF.");
+    });
+  }
+
+  // deselect on empty click in stage
+  $("stage").addEventListener("pointerdown",function(e){
+    if(e.target.id==="stage"||e.target.classList.contains("pages")) selectOv(null);
+  });
+})();
+</script>
+
+</body>
+</html>
